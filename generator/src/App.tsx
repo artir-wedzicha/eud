@@ -27,6 +27,17 @@ const loadCustom = (): Entry[] => {
     return []
   }
 }
+// last form state, restored on reload; api_key is deliberately left out (it only comes back with a selected user)
+const FORM_KEY = 'eud-generator:form'
+const OWN_KEYS = [STORE_KEY, FORM_KEY]
+const loadForm = (): Record<string, any> => {
+  try {
+    const v = JSON.parse(localStorage.getItem(FORM_KEY) ?? '{}')
+    return v && typeof v === 'object' ? v : {}
+  } catch {
+    return {}
+  }
+}
 const first = accounts[0] as (typeof accounts)[number] & { env: Env }
 // api keys live in a gitignored file (the repo and Pages are public); absent file = empty form field
 const localKeys = Object.values(import.meta.glob<Record<string, string>>('./keys.local.json', { eager: true, import: 'default' }))[0] ?? ({} as Record<string, string>)
@@ -53,9 +64,9 @@ const previewDoc = (i: Init) =>
 // so without a wipe the widget greets the previous user. Only our own user list is put back.
 function wipeWidgetSession() {
   try {
-    const mine = localStorage.getItem(STORE_KEY)
+    const mine = OWN_KEYS.map((k) => [k, localStorage.getItem(k)] as const)
     localStorage.clear()
-    if (mine) localStorage.setItem(STORE_KEY, mine)
+    mine.forEach(([k, v]) => v && localStorage.setItem(k, v))
     sessionStorage.clear()
   } catch {
     /* storage blocked: nothing to wipe */
@@ -97,20 +108,30 @@ function CopyButton({ text, label = 'Copy', className = '' }: { text: string; la
 }
 
 export default function App() {
-  const [env, setEnv] = useState<Env>(first.env)
-  const [selected, setSelected] = useState<number | null>(0) // index in accounts.json, null = edited by hand
-  const [partnerId, setPartnerId] = useState(first.partner_id)
-  const [apiKey, setApiKey] = useState(keyOf(first))
-  const [server, setServer] = useState(ENVS[0].server)
-  const [isDev, setIsDev] = useState(false)
-  const [guest, setGuest] = useState(false)
+  const [saved] = useState(loadForm)
   const [custom, setCustom] = useState<Entry[]>(loadCustom)
+  // index in accounts.json + custom users, null = edited by hand; the saved pick is looked up by identity, not index
+  const [selected, setSelected] = useState<number | null>(() => {
+    if (!saved.partnerId) return 0
+    const s = saved.sel
+    const i = s ? ([...accounts, ...custom] as Entry[]).findIndex((a) => a.person === s.person && a.env === s.env && a.partner_id === s.partner_id) : -1
+    return i >= 0 ? i : null
+  })
+  const [env, setEnv] = useState<Env>(saved.env ?? first.env)
+  const [partnerId, setPartnerId] = useState<string>(saved.partnerId ?? first.partner_id)
+  const [apiKey, setApiKey] = useState(() => {
+    const a = selected === null ? undefined : ([...accounts, ...custom] as Entry[])[selected]
+    return a ? keyOf(a) || a.api_key || '' : saved.partnerId ? '' : keyOf(first)
+  })
+  const [server, setServer] = useState<string>(saved.server ?? ENVS[0].server)
+  const [isDev, setIsDev] = useState<boolean>(saved.isDev ?? false)
+  const [guest, setGuest] = useState<boolean>(saved.guest ?? false)
   const [showKey, setShowKey] = useState(false)
 
-  const [mode, setMode] = useState<Mode>('fields')
-  const [rows, setRows] = useState<Row[]>(objectToRows(userOf(first)))
-  const [jsonText, setJsonText] = useState('')
-  const [expiry, setExpiry] = useState(3600)
+  const [mode, setMode] = useState<Mode>(saved.mode ?? 'fields')
+  const [rows, setRows] = useState<Row[]>(saved.rows ?? objectToRows(userOf(first)))
+  const [jsonText, setJsonText] = useState<string>(saved.jsonText ?? '')
+  const [expiry, setExpiry] = useState<number>(saved.expiry ?? 3600)
 
   const [errors, setErrors] = useState<string[]>([])
   const [result, setResult] = useState<Result | null>(null)
@@ -140,6 +161,15 @@ export default function App() {
   const people = [...new Set(inEnv.map((a) => a.person))]
   const active = selected === null ? undefined : all[selected]
   const stores = inEnv.filter((a) => a.person === active?.person)
+
+  useEffect(() => {
+    const sel = active && { person: active.person, env: active.env, partner_id: active.partner_id }
+    try {
+      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry }))
+    } catch {
+      /* storage blocked: form just won't persist */
+    }
+  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry])
 
   const apply = (i: number) => {
     const a = all[i]
