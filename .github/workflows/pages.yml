@@ -25,12 +25,12 @@ jobs:
           cache-dependency-path: generator/package-lock.json
       - run: npm ci && npm run build
         working-directory: generator
-      # static files stay as they are; only generator/ is replaced by its build
+      # static files stay as they are; generator/ sources are swapped for the build, published as newgenerator/
       - run: |
           mkdir _site
           rsync -a --exclude=.git --exclude=.github --exclude=_site --exclude=node_modules ./ _site/
-          rm -rf _site/generator
-          mv generator/dist _site/generator
+          rm -rf _site/generator  # sources, not the app
+          mv generator/dist _site/newgenerator
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site

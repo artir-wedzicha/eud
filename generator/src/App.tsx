@@ -11,12 +11,42 @@ const EXPIRIES = [
   { label: '1h', seconds: 3600 },
   { label: '24h', seconds: 86400 },
 ]
-const CUSTOM = 'Custom'
-const first = accounts[0]
-// same loader the legacy pages use (iframe_staging.html); it derives the app origin from its own src
+type Env = 'prod' | 'staging'
+const ENVS: { id: Env; label: string; server: string }[] = [
+  { id: 'prod', label: 'Production', server: 'https://app.zinrelo.com' },
+  { id: 'staging', label: 'Staging', server: 'https://app.staging.trueloyal.com' },
+]
+const first = accounts[0] as (typeof accounts)[number] & { env: Env }
+// api keys live in a gitignored file (the repo and Pages are public); absent file = empty form field
+const localKeys = Object.values(import.meta.glob<Record<string, string>>('./keys.local.json', { eager: true, import: 'default' }))[0] ?? ({} as Record<string, string>)
+const keyOf = (a: { env: string; partner_id: string }) => localKeys[`${a.env}:${a.partner_id}`] ?? ''
+const userOf = (a: { member_id: string; sub: string }, guest = false) => (guest ? { sub: a.sub } : { member_id: a.member_id, sub: a.sub })
+const withoutMember = ({ member_id: _, ...rest }: Record<string, unknown>) => rest
+// isDev=false renders through the legacy all.js/_zrl loader (as iframe_staging.html); isDev=true through the web component (the jsfiddle).
+// staging component script as in webcomponent_staging.html
 const LOADER = 'https://cdn.zinrelo.com/js/all.js'
-const previewDoc = (init: object) =>
-  `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(init).replace(/</g, '\\u003c')}]);</script></body>`
+const WC_SCRIPT = { prod: 'https://advocacy.trueloyal.com/dist/tint.js', staging: 'https://advocacy.staging.trueloyal.com/dist/eud-wrapper.js' }
+type Init = { partner_id: string; jwt_token: string; server: string; isDev: boolean }
+const wcHtml = (i: Init) =>
+  `<tl-eud-dashboard access-token="${i.jwt_token}" team-partner-id="${i.partner_id}" style="width: 100%; height: 100vh; display: block;"></tl-eud-dashboard>`
+const previewDoc = (i: Init) =>
+  !i.isDev
+    ? `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(i).replace(/</g, '\\u003c')}]);</script></body>`
+    : `<!doctype html><body style="margin:0"><script src="${WC_SCRIPT[i.server.includes('staging') ? 'staging' : 'prod']}"></script>${wcHtml(i)}</body>`
+
+// the srcdoc iframe shares this page's origin, and all.js keeps the logged-in member in localStorage/cookies there,
+// so without a wipe the widget greets the previous user. The app itself stores nothing, so wiping is safe.
+function wipeWidgetSession() {
+  try {
+    localStorage.clear()
+    sessionStorage.clear()
+  } catch {
+    /* storage blocked: nothing to wipe */
+  }
+  document.cookie.split(';').forEach((c) => {
+    document.cookie = `${c.split('=')[0].trim()}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`
+  })
+}
 
 // shortcut: Fields mode only holds strings, so number/boolean values become strings after a JSON → Fields switch
 const rowsToObject = (rows: Row[]) => Object.fromEntries(rows.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]))
@@ -50,25 +80,25 @@ function CopyButton({ text, label = 'Copy', className = '' }: { text: string; la
 }
 
 export default function App() {
-  const [account, setAccount] = useState(first.name)
+  const [env, setEnv] = useState<Env>(first.env)
+  const [selected, setSelected] = useState<number | null>(0) // index in accounts.json, null = edited by hand
   const [partnerId, setPartnerId] = useState(first.partner_id)
-  const [apiKey, setApiKey] = useState(first.api_key)
-  const [server, setServer] = useState(first.server)
+  const [apiKey, setApiKey] = useState(keyOf(first))
+  const [server, setServer] = useState(ENVS[0].server)
   const [isDev, setIsDev] = useState(false)
+  const [guest, setGuest] = useState(false)
   const [showKey, setShowKey] = useState(false)
 
   const [mode, setMode] = useState<Mode>('fields')
-  const [rows, setRows] = useState<Row[]>([
-    { key: 'member_id', value: 'artur.wedzicha@trueloyal.com' },
-    { key: 'sub', value: '691465cca4f205b86b92e6fd' },
-  ])
+  const [rows, setRows] = useState<Row[]>(objectToRows(userOf(first)))
   const [jsonText, setJsonText] = useState('')
   const [expiry, setExpiry] = useState(3600)
 
   const [errors, setErrors] = useState<string[]>([])
   const [result, setResult] = useState<Result | null>(null)
-  const [tab, setTab] = useState<'init_data' | 'user_info' | 'JS snippet'>('init_data')
+  const [tab, setTab] = useState<'init_data' | 'user_info' | 'JS snippet' | 'Web component'>('init_data')
   const [preview, setPreview] = useState(false)
+  const [run, setRun] = useState(0) // bumped on every generate so the preview iframe is torn down and mounted fresh
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
 
   useEffect(() => {
@@ -79,18 +109,47 @@ export default function App() {
 
   const jsonError = mode === 'json' ? parseJson(jsonText).error : undefined
 
-  const pickAccount = (name: string) => {
-    setAccount(name)
-    const a = accounts.find((x) => x.name === name)
-    if (!a) return
+  const inEnv = accounts.map((a, i) => ({ ...a, i })).filter((a) => a.env === env)
+  const people = [...new Set(inEnv.map((a) => a.person))]
+  const active = selected === null ? undefined : accounts[selected]
+  const stores = inEnv.filter((a) => a.person === active?.person)
+
+  const apply = (i: number) => {
+    const a = accounts[i]
+    setSelected(i)
+    setEnv(a.env as Env)
+    setServer(ENVS.find((e) => e.id === a.env)!.server)
+    // keep a hand-typed key only while the store stays the same
+    const key = keyOf(a) || (a.partner_id === partnerId ? apiKey : '')
+    const mine = { partnerId: a.partner_id, apiKey: key, server: ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest) }
+    setApiKey(key)
     setPartnerId(a.partner_id)
-    setApiKey(a.api_key)
-    setServer(a.server)
+    setRows(objectToRows(userOf(a, guest)))
+    setJsonText(JSON.stringify(userOf(a, guest), null, 2))
+    // the output must never describe a different user than the form
+    if (result) key ? generate(mine) : setResult(null)
   }
-  // any manual edit of a credential flips the picker to Custom
+  const pickEnv = (id: Env) => {
+    const i = accounts.findIndex((a) => a.env === id && a.person === active?.person)
+    apply(i >= 0 ? i : accounts.findIndex((a) => a.env === id))
+  }
+  // editing a credential by hand drops the avatar selection
   const edit = (set: (v: string) => void) => (v: string) => {
     set(v)
-    setAccount(CUSTOM)
+    setSelected(null)
+  }
+
+  // GUEST = no member_id; unticking puts it back (from the selected avatar, else empty)
+  const toggleGuest = (g: boolean) => {
+    setGuest(g)
+    setResult(null) // the old token still has (or lacks) member_id
+    const back = { member_id: active?.member_id ?? '' }
+    if (mode === 'fields') {
+      setRows(g ? rows.filter((r) => r.key !== 'member_id') : rows.some((r) => r.key === 'member_id') ? rows : [{ key: 'member_id', value: back.member_id }, ...rows])
+    } else {
+      const { value } = parseJson(jsonText)
+      if (value) setJsonText(JSON.stringify(g ? withoutMember(value) : { ...back, ...value }, null, 2))
+    }
   }
 
   const switchMode = (next: Mode) => {
@@ -106,27 +165,35 @@ export default function App() {
 
   const setRow = (i: number, patch: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
 
-  const generate = async () => {
+  type Override = { partnerId: string; apiKey: string; server: string; userInfo: object }
+  const generate = async (o?: Override) => {
+    const pid = o?.partnerId ?? partnerId
+    const key = o?.apiKey ?? apiKey
+    const srv = o?.server ?? server
     const errs: string[] = []
-    if (!partnerId.trim()) errs.push('partner_id is required')
-    if (!apiKey) errs.push('api_key is required')
+    if (!pid.trim()) errs.push('partner_id is required')
+    if (!key) errs.push('api_key is required')
     let userInfo: object = {}
-    if (mode === 'json') {
+    if (o) userInfo = o.userInfo
+    else if (mode === 'json') {
       const { value, error } = parseJson(jsonText)
       if (error) errs.push(`user_info: ${error}`)
       else userInfo = value!
     } else userInfo = rowsToObject(rows)
+    if (guest) userInfo = withoutMember(userInfo as Record<string, unknown>)
     setErrors(errs)
     if (errs.length) return
 
     const exp = Math.floor(Date.now() / 1000) + expiry
-    const jwt = await signJwt({ ...userInfo, exp }, apiKey)
+    const jwt = await signJwt({ ...userInfo, exp }, key)
+    wipeWidgetSession()
+    setRun((r) => r + 1)
     setNow(Math.floor(Date.now() / 1000))
     setResult({
       jwt,
       exp,
       userInfo: { ...userInfo, exp },
-      init: { partner_id: partnerId.trim(), jwt_token: jwt, version: 'v2', server, isDev },
+      init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev },
     })
   }
 
@@ -138,6 +205,7 @@ export default function App() {
     ? {
         init_data: pretty(result.init),
         user_info: pretty(result.userInfo),
+        'Web component': `<script src="${WC_SCRIPT[(result.init as Init).server.includes('staging') ? 'staging' : 'prod']}"></script>\n${wcHtml(result.init as Init)}`,
         'JS snippet': `window._zrl = window._zrl || [];\n_zrl.push(['init', ${pretty(result.init)}]);`,
       }[tab]
     : ''
@@ -157,14 +225,29 @@ export default function App() {
 
       <main className="layout">
         <section>
-          <h2 className="label">Account</h2>
-          <div className="chips">
-            {[...accounts.map((a) => a.name), CUSTOM].map((name) => (
-              <button key={name} type="button" className={`chip ${account === name ? 'on' : ''}`} onClick={() => pickAccount(name)}>
-                {name}
+          <div className="label-row">
+            <h2 className="label">User</h2>
+            <div className="seg">
+              {ENVS.map((e) => (
+                <button key={e.id} type="button" className={env === e.id ? 'on' : ''} onClick={() => pickEnv(e.id)}>{e.label}</button>
+              ))}
+            </div>
+          </div>
+          <div className="avatars">
+            {people.map((person) => (
+              <button key={person} type="button" className={`avatar ${active?.person === person ? 'on' : ''}`} onClick={() => apply(inEnv.find((a) => a.person === person)!.i)}>
+                <span className="avatar-circle">{person[0].toUpperCase()}</span>
+                {person}
               </button>
             ))}
           </div>
+          {stores.length > 1 && (
+            <div className="chips">
+              {stores.map((a) => (
+                <button key={a.i} type="button" className={`chip ${selected === a.i ? 'on' : ''}`} onClick={() => apply(a.i)}>{a.store}</button>
+              ))}
+            </div>
+          )}
 
           <h2 className="label">Credentials</h2>
           <div className="card">
@@ -194,6 +277,9 @@ export default function App() {
 
           <div className="label-row">
             <h2 className="label">user_info</h2>
+            <label className="guest">
+              <input type="checkbox" checked={guest} onChange={(e) => toggleGuest(e.target.checked)} /> GUEST
+            </label>
             <div className="seg">
               {(['fields', 'json'] as const).map((m) => (
                 <button key={m} type="button" className={mode === m ? 'on' : ''} onClick={() => switchMode(m)}>
@@ -234,7 +320,7 @@ export default function App() {
             </div>
           </div>
 
-          <button type="button" className="primary" onClick={generate}>Generuj</button>
+          <button type="button" className="primary" onClick={() => generate()}>Generuj</button>
           {errors.map((e) => <div className="err" key={e}>{e}</div>)}
         </section>
 
@@ -253,11 +339,11 @@ export default function App() {
                 <div className="status-main">
                   <b>{valid ? 'Token valid' : 'Token expired'}</b>
                   <div className="hint mono">
-                    {String((result.init as { partner_id: string }).partner_id)} · {server} · {isDev ? 'dev' : 'prod'} · exp {result.exp}
+                    {String((result.init as { partner_id: string }).partner_id)} · {String((result.init as { server: string }).server)} · {(result.init as { isDev: boolean }).isDev ? 'dev' : 'prod'} · exp {result.exp}
                   </div>
                 </div>
                 <span className="mono countdown">{mmss(Math.max(remaining, 0))}</span>
-                <button type="button" className="mini" onClick={generate}>Regenerate</button>
+                <button type="button" className="mini" onClick={() => generate()}>Regenerate</button>
               </div>
 
               <div className="card pad">
@@ -278,7 +364,7 @@ export default function App() {
               <div className="code">
                 <div className="code-bar">
                   <div className="tabs">
-                    {(['init_data', 'user_info', 'JS snippet'] as const).map((t) => (
+                    {(['init_data', 'user_info', 'Web component', 'JS snippet'] as const).map((t) => (
                       <button key={t} type="button" className={tab === t ? 'on' : ''} onClick={() => setTab(t)}>{t}</button>
                     ))}
                   </div>
@@ -287,10 +373,13 @@ export default function App() {
                 <pre className="mono">{panel}</pre>
               </div>
 
-              <button type="button" className="primary secondary" onClick={() => setPreview(!preview)}>
+              <button type="button" className="primary secondary" onClick={() => {
+                wipeWidgetSession()
+                setPreview(!preview)
+              }}>
                 {preview ? 'Close EUD preview' : 'Open EUD preview'}
               </button>
-              {preview && <iframe key={result.jwt} className="preview" title="EUD preview" srcDoc={previewDoc(result.init)} />}
+              {preview && <iframe key={run} className="preview" title="EUD preview" srcDoc={previewDoc(result.init as Init)} />}
             </>
           )}
         </section>
