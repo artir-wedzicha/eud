@@ -13,6 +13,10 @@ const EXPIRIES = [
 ]
 const CUSTOM = 'Custom'
 const first = accounts[0]
+// same loader the legacy pages use (iframe_staging.html); it derives the app origin from its own src
+const LOADER = 'https://cdn.zinrelo.com/js/all.js'
+const previewDoc = (init: object) =>
+  `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(init).replace(/</g, '\\u003c')}]);</script></body>`
 
 // shortcut: Fields mode only holds strings, so number/boolean values become strings after a JSON → Fields switch
 const rowsToObject = (rows: Row[]) => Object.fromEntries(rows.filter((r) => r.key.trim()).map((r) => [r.key.trim(), r.value]))
@@ -64,6 +68,7 @@ export default function App() {
   const [errors, setErrors] = useState<string[]>([])
   const [result, setResult] = useState<Result | null>(null)
   const [tab, setTab] = useState<'init_data' | 'user_info' | 'JS snippet'>('init_data')
+  const [preview, setPreview] = useState(false)
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
 
   useEffect(() => {
@@ -147,7 +152,7 @@ export default function App() {
             <div className="brand-sub">Zinrelo · signed JWT for EUD</div>
           </div>
         </div>
-        <a className="back" href="/">← Back</a>
+        <a className="back" href="../">← Back</a>
       </header>
 
       <main className="layout">
@@ -281,6 +286,11 @@ export default function App() {
                 </div>
                 <pre className="mono">{panel}</pre>
               </div>
+
+              <button type="button" className="primary secondary" onClick={() => setPreview(!preview)}>
+                {preview ? 'Close EUD preview' : 'Open EUD preview'}
+              </button>
+              {preview && <iframe key={result.jwt} className="preview" title="EUD preview" srcDoc={previewDoc(result.init)} />}
             </>
           )}
         </section>
