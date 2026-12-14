@@ -1,0 +1,4 @@
+[
+  { "name": "TrueLoyal", "partner_id": "d562d14225", "api_key": "", "server": "https://app.zinrelo.com" },
+  { "name": "Sandbox", "partner_id": "77637bdf6f", "api_key": "", "server": "https://app.staging.trueloyal.com" }
+]
