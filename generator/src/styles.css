@@ -130,3 +130,8 @@ section > .label:first-child { margin-top: 0; }
 
 .label-row .guest { margin: 0 0 8px auto; padding-right: 12px; font-size: 12px; font-weight: 600; letter-spacing: 0.08em; color: var(--muted); display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .guest input { accent-color: var(--magenta); margin: 0; }
+
+.avatar-wrap { position: relative; }
+.avatar-x { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); background: #fff; color: var(--muted); font-size: 12px; line-height: 1; padding: 0; }
+.add-user { text-transform: none; }
+.add-user .avatar-circle { background: none; border: 2px dashed #cfd5e3; color: var(--muted); }

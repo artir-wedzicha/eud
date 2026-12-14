@@ -16,12 +16,27 @@ const ENVS: { id: Env; label: string; server: string }[] = [
   { id: 'prod', label: 'Production', server: 'https://app.zinrelo.com' },
   { id: 'staging', label: 'Staging', server: 'https://app.staging.trueloyal.com' },
 ]
+type Entry = { person: string; env: string; store: string; partner_id: string; member_id: string; sub: string; api_key?: string; custom?: true; user?: Record<string, unknown>; server?: string; isDev?: boolean }
+// users added in the UI live only in this browser's localStorage (api_key included, never sent anywhere)
+const STORE_KEY = 'eud-generator:users'
+const loadCustom = (): Entry[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(STORE_KEY) ?? '[]')
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
 const first = accounts[0] as (typeof accounts)[number] & { env: Env }
 // api keys live in a gitignored file (the repo and Pages are public); absent file = empty form field
 const localKeys = Object.values(import.meta.glob<Record<string, string>>('./keys.local.json', { eager: true, import: 'default' }))[0] ?? ({} as Record<string, string>)
 const keyOf = (a: { env: string; partner_id: string }) => localKeys[`${a.env}:${a.partner_id}`] ?? ''
-const userOf = (a: { member_id: string; sub: string }, guest = false) => (guest ? { sub: a.sub } : { member_id: a.member_id, sub: a.sub })
 const withoutMember = ({ member_id: _, ...rest }: Record<string, unknown>) => rest
+// users added in the UI keep their whole user_info; built-in ones only have member_id + sub
+const userOf = (a: { member_id: string; sub: string; user?: Record<string, unknown> }, guest = false) => {
+  const u = a.user ?? { member_id: a.member_id, sub: a.sub }
+  return guest ? withoutMember(u) : u
+}
 // isDev=false renders through the legacy all.js/_zrl loader (as iframe_staging.html); isDev=true through the web component (the jsfiddle).
 // staging component script as in webcomponent_staging.html
 const LOADER = 'https://cdn.zinrelo.com/js/all.js'
@@ -35,10 +50,12 @@ const previewDoc = (i: Init) =>
     : `<!doctype html><body style="margin:0"><script src="${WC_SCRIPT[i.server.includes('staging') ? 'staging' : 'prod']}"></script>${wcHtml(i)}</body>`
 
 // the srcdoc iframe shares this page's origin, and all.js keeps the logged-in member in localStorage/cookies there,
-// so without a wipe the widget greets the previous user. The app itself stores nothing, so wiping is safe.
+// so without a wipe the widget greets the previous user. Only our own user list is put back.
 function wipeWidgetSession() {
   try {
+    const mine = localStorage.getItem(STORE_KEY)
     localStorage.clear()
+    if (mine) localStorage.setItem(STORE_KEY, mine)
     sessionStorage.clear()
   } catch {
     /* storage blocked: nothing to wipe */
@@ -87,6 +104,7 @@ export default function App() {
   const [server, setServer] = useState(ENVS[0].server)
   const [isDev, setIsDev] = useState(false)
   const [guest, setGuest] = useState(false)
+  const [custom, setCustom] = useState<Entry[]>(loadCustom)
   const [showKey, setShowKey] = useState(false)
 
   const [mode, setMode] = useState<Mode>('fields')
@@ -107,21 +125,31 @@ export default function App() {
     return () => clearInterval(id)
   }, [result])
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify(custom))
+    } catch {
+      /* storage blocked: users just won't persist */
+    }
+  }, [custom])
+
   const jsonError = mode === 'json' ? parseJson(jsonText).error : undefined
 
-  const inEnv = accounts.map((a, i) => ({ ...a, i })).filter((a) => a.env === env)
+  const all: Entry[] = [...(accounts as Entry[]), ...custom]
+  const inEnv = all.map((a, i) => ({ ...a, i })).filter((a) => a.env === env)
   const people = [...new Set(inEnv.map((a) => a.person))]
-  const active = selected === null ? undefined : accounts[selected]
+  const active = selected === null ? undefined : all[selected]
   const stores = inEnv.filter((a) => a.person === active?.person)
 
   const apply = (i: number) => {
-    const a = accounts[i]
+    const a = all[i]
     setSelected(i)
     setEnv(a.env as Env)
-    setServer(ENVS.find((e) => e.id === a.env)!.server)
     // keep a hand-typed key only while the store stays the same
-    const key = keyOf(a) || (a.partner_id === partnerId ? apiKey : '')
-    const mine = { partnerId: a.partner_id, apiKey: key, server: ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest) }
+    const key = keyOf(a) || a.api_key || (a.partner_id === partnerId ? apiKey : '')
+    const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev }
+    setServer(mine.server)
+    setIsDev(mine.isDev)
     setApiKey(key)
     setPartnerId(a.partner_id)
     setRows(objectToRows(userOf(a, guest)))
@@ -130,8 +158,8 @@ export default function App() {
     if (result) key ? generate(mine) : setResult(null)
   }
   const pickEnv = (id: Env) => {
-    const i = accounts.findIndex((a) => a.env === id && a.person === active?.person)
-    apply(i >= 0 ? i : accounts.findIndex((a) => a.env === id))
+    const i = all.findIndex((a) => a.env === id && a.person === active?.person)
+    apply(i >= 0 ? i : all.findIndex((a) => a.env === id))
   }
   // editing a credential by hand drops the avatar selection
   const edit = (set: (v: string) => void) => (v: string) => {
@@ -152,6 +180,22 @@ export default function App() {
     }
   }
 
+  const addUser = () => {
+    const person = window.prompt('User name')?.trim()
+    if (!person) return
+    const { value, error } = mode === 'json' ? parseJson(jsonText) : { value: rowsToObject(rows), error: undefined }
+    if (error) return setErrors([`user_info: ${error}`])
+    if (!partnerId.trim()) return setErrors(['partner_id is required'])
+    const u = value as Record<string, unknown>
+    setErrors([])
+    setCustom([...custom, { person, env, store: partnerId.trim(), partner_id: partnerId.trim(), member_id: String(u.member_id ?? ''), sub: String(u.sub ?? ''), api_key: apiKey, server, isDev, user: u, custom: true }])
+    setSelected(all.length)
+  }
+  const removeUser = (i: number) => {
+    setCustom(custom.filter((_, j) => j !== i - accounts.length))
+    setSelected(null)
+  }
+
   const switchMode = (next: Mode) => {
     if (next === mode) return
     if (next === 'json') setJsonText(JSON.stringify(rowsToObject(rows), null, 2))
@@ -165,7 +209,7 @@ export default function App() {
 
   const setRow = (i: number, patch: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
 
-  type Override = { partnerId: string; apiKey: string; server: string; userInfo: object }
+  type Override = { partnerId: string; apiKey: string; server: string; userInfo: object; isDev: boolean }
   const generate = async (o?: Override) => {
     const pid = o?.partnerId ?? partnerId
     const key = o?.apiKey ?? apiKey
@@ -193,7 +237,7 @@ export default function App() {
       jwt,
       exp,
       userInfo: { ...userInfo, exp },
-      init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev },
+      init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev: o?.isDev ?? isDev },
     })
   }
 
@@ -234,12 +278,22 @@ export default function App() {
             </div>
           </div>
           <div className="avatars">
-            {people.map((person) => (
-              <button key={person} type="button" className={`avatar ${active?.person === person ? 'on' : ''}`} onClick={() => apply(inEnv.find((a) => a.person === person)!.i)}>
-                <span className="avatar-circle">{person[0].toUpperCase()}</span>
-                {person}
-              </button>
-            ))}
+            {people.map((person) => {
+              const entry = inEnv.find((a) => a.person === person)!
+              return (
+                <div key={person} className="avatar-wrap">
+                  <button type="button" className={`avatar ${active?.person === person ? 'on' : ''}`} onClick={() => apply(entry.i)}>
+                    <span className="avatar-circle">{person[0].toUpperCase()}</span>
+                    {person}
+                  </button>
+                  {entry.custom && <button type="button" className="avatar-x" title="Remove user" onClick={() => removeUser(entry.i)}>×</button>}
+                </div>
+              )
+            })}
+            <button type="button" className="avatar add-user" onClick={addUser} title="Save the current form as a user in this browser">
+              <span className="avatar-circle">+</span>
+              Add User
+            </button>
           </div>
           {stores.length > 1 && (
             <div className="chips">
