@@ -137,6 +137,7 @@ export default function App() {
   const [result, setResult] = useState<Result | null>(null)
   const [tab, setTab] = useState<'init_data' | 'user_info' | 'JS snippet' | 'Web component'>('init_data')
   const [preview, setPreview] = useState(false)
+  const [height, setHeight] = useState<number>(saved.height ?? 720) // px of the preview iframe; the widget fills it (100vh inside)
   const [run, setRun] = useState(0) // bumped on every generate so the preview iframe is torn down and mounted fresh
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
 
@@ -165,11 +166,11 @@ export default function App() {
   useEffect(() => {
     const sel = active && { person: active.person, env: active.env, partner_id: active.partner_id }
     try {
-      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry }))
+      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height }))
     } catch {
       /* storage blocked: form just won't persist */
     }
-  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry])
+  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height])
 
   const apply = (i: number) => {
     const a = all[i]
@@ -463,7 +464,11 @@ export default function App() {
               }}>
                 {preview ? 'Close EUD preview' : 'Open EUD preview'}
               </button>
-              {preview && <iframe key={run} className="preview" title="EUD preview" srcDoc={previewDoc(result.init as Init)} />}
+              <label className="hint height">
+                Preview height (px)
+                <input type="number" min={100} step={50} className="mono" value={height} onChange={(e) => setHeight(Math.max(100, Number(e.target.value) || 720))} />
+              </label>
+              {preview && <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init)} />}
             </>
           )}
         </section>

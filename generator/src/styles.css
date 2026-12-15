@@ -135,3 +135,6 @@ section > .label:first-child { margin-top: 0; }
 .avatar-x { position: absolute; top: -4px; right: -4px; width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--border); background: #fff; color: var(--muted); font-size: 12px; line-height: 1; padding: 0; }
 .add-user { text-transform: none; }
 .add-user .avatar-circle { background: none; border: 2px dashed #cfd5e3; color: var(--muted); }
+
+.height { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
+.height input { width: 100px; border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; background: #fff; color: var(--ink); }
