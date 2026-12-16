@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import accounts from './accounts.json'
 import { signJwt } from './jwt'
 
@@ -88,7 +88,8 @@ function WcPreview({ init, height }: { init: Init; height: number }) {
     <>
       {other && other !== src && <div className="err">Component script for the other environment is already loaded - reload the page to switch.</div>}
       <div className="preview" style={{ height }}>
-        {createElement('tl-eud-dashboard', { 'access-token': init.jwt_token, 'team-partner-id': init.partner_id, style: { width: '100%', height: '100%', display: 'block' } })}
+        {/* parsed from HTML on purpose: document.createElement() (React) throws once the element's constructor sets attributes */}
+        <div style={{ height: '100%' }} dangerouslySetInnerHTML={{ __html: wcHtml(init).replace('height: 100vh', 'height: 100%') }} />
       </div>
     </>
   )
