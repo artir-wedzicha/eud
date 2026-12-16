@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { createElement, useEffect, useState } from 'react'
 import accounts from './accounts.json'
 import { signJwt } from './jwt'
 
@@ -29,7 +29,17 @@ const loadCustom = (): Entry[] => {
 }
 // last form state, restored on reload; api_key is deliberately left out (it only comes back with a selected user)
 const FORM_KEY = 'eud-generator:form'
-const OWN_KEYS = [STORE_KEY, FORM_KEY]
+// api_keys typed by hand, remembered per "env:partner_id" so switching stores doesn't lose them
+const KEYS_KEY = 'eud-generator:keys'
+const OWN_KEYS = [STORE_KEY, FORM_KEY, KEYS_KEY]
+const loadKeys = (): Record<string, string> => {
+  try {
+    return JSON.parse(localStorage.getItem(KEYS_KEY) ?? '{}') ?? {}
+  } catch {
+    return {}
+  }
+}
+const typedKey = (a: { env: string; partner_id: string }) => loadKeys()[`${a.env}:${a.partner_id}`] ?? ''
 const loadForm = (): Record<string, any> => {
   try {
     const v = JSON.parse(localStorage.getItem(FORM_KEY) ?? '{}')
@@ -48,7 +58,7 @@ const userOf = (a: { member_id: string; sub: string; user?: Record<string, unkno
   const u = a.user ?? { member_id: a.member_id, sub: a.sub }
   return guest ? withoutMember(u) : u
 }
-// isDev=false renders through the legacy all.js/_zrl loader (as iframe_staging.html); isDev=true through the web component (the jsfiddle).
+// isDev=false: legacy all.js/_zrl in an iframe (as iframe_staging.html). isDev=true: the web component straight in a div on this page (no iframe).
 // staging component script as in webcomponent_staging.html
 const LOADER = 'https://cdn.zinrelo.com/js/all.js'
 const WC_SCRIPT = { prod: 'https://advocacy.trueloyal.com/dist/tint.js', staging: 'https://advocacy.staging.trueloyal.com/dist/eud-wrapper.js' }
@@ -56,9 +66,29 @@ type Init = { partner_id: string; jwt_token: string; server: string; isDev: bool
 const wcHtml = (i: Init) =>
   `<tl-eud-dashboard access-token="${i.jwt_token}" team-partner-id="${i.partner_id}" style="width: 100%; height: 100vh; display: block;"></tl-eud-dashboard>`
 const previewDoc = (i: Init) =>
-  !i.isDev
-    ? `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(i).replace(/</g, '\\u003c')}]);</script></body>`
-    : `<!doctype html><body style="margin:0"><script src="${WC_SCRIPT[i.server.includes('staging') ? 'staging' : 'prod']}"></script>${wcHtml(i)}</body>`
+  `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(i).replace(/</g, '\\u003c')}]);</script></body>`
+
+// tl-eud-dashboard can only be defined once per page, so the prod/staging script that loads first wins until reload
+const wcScriptFor = (i: Init) => WC_SCRIPT[i.server.includes('staging') ? 'staging' : 'prod']
+function WcPreview({ init, height }: { init: Init; height: number }) {
+  const src = wcScriptFor(init)
+  useEffect(() => {
+    if (document.querySelector(`script[src="${src}"]`) || document.querySelector('script[data-wc]')) return
+    const el = document.createElement('script')
+    el.src = src
+    el.dataset.wc = '1'
+    document.head.appendChild(el)
+  }, [src])
+  const other = document.querySelector<HTMLScriptElement>('script[data-wc]')?.src
+  return (
+    <>
+      {other && other !== src && <div className="err">Component script for the other environment is already loaded - reload the page to switch.</div>}
+      <div className="preview" style={{ height }}>
+        {createElement('tl-eud-dashboard', { 'access-token': init.jwt_token, 'team-partner-id': init.partner_id, style: { width: '100%', height: '100%', display: 'block' } })}
+      </div>
+    </>
+  )
+}
 
 // the srcdoc iframe shares this page's origin, and all.js keeps the logged-in member in localStorage/cookies there,
 // so without a wipe the widget greets the previous user. Only our own user list is put back.
@@ -121,7 +151,7 @@ export default function App() {
   const [partnerId, setPartnerId] = useState<string>(saved.partnerId ?? first.partner_id)
   const [apiKey, setApiKey] = useState(() => {
     const a = selected === null ? undefined : ([...accounts, ...custom] as Entry[])[selected]
-    return a ? keyOf(a) || a.api_key || '' : saved.partnerId ? '' : keyOf(first)
+    return a ? keyOf(a) || a.api_key || typedKey(a) : saved.partnerId ? '' : keyOf(first)
   })
   const [server, setServer] = useState<string>(saved.server ?? ENVS[0].server)
   const [isDev, setIsDev] = useState<boolean>(saved.isDev ?? false)
@@ -177,7 +207,7 @@ export default function App() {
     setSelected(i)
     setEnv(a.env as Env)
     // keep a hand-typed key only while the store stays the same
-    const key = keyOf(a) || a.api_key || (a.partner_id === partnerId ? apiKey : '')
+    const key = keyOf(a) || a.api_key || typedKey(a) || (a.partner_id === partnerId ? apiKey : '')
     const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev }
     setServer(mine.server)
     setIsDev(mine.isDev)
@@ -343,7 +373,14 @@ export default function App() {
             <label className="field">
               <span>api_key</span>
               <div className="with-action">
-                <input className="mono" type={showKey ? 'text' : 'password'} value={apiKey} onChange={(e) => edit(setApiKey)(e.target.value)} />
+                <input className="mono" type={showKey ? 'text' : 'password'} value={apiKey} onChange={(e) => {
+                  edit(setApiKey)(e.target.value)
+                  try {
+                    localStorage.setItem(KEYS_KEY, JSON.stringify({ ...loadKeys(), [`${env}:${partnerId.trim()}`]: e.target.value }))
+                  } catch {
+                    /* storage blocked: key just won't be remembered */
+                  }
+                }} />
                 <button type="button" className="mini" onClick={() => setShowKey(!showKey)}>{showKey ? 'Hide' : 'Show'}</button>
               </div>
             </label>
@@ -468,7 +505,7 @@ export default function App() {
                 Preview height (px)
                 <input type="number" min={100} step={50} className="mono" value={height} onChange={(e) => setHeight(Math.max(100, Number(e.target.value) || 720))} />
               </label>
-              {preview && <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init)} />}
+              {preview && ((result.init as Init).isDev ? <WcPreview key={run} init={result.init as Init} height={height} /> : <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init)} />)}
             </>
           )}
         </section>
