@@ -4,7 +4,7 @@ import { signJwt } from './jwt'
 
 type Row = { key: string; value: string }
 type Mode = 'fields' | 'json'
-type Result = { jwt: string; init: object; userInfo: object; exp: number }
+type Result = { jwt: string; init: object; userInfo: object; exp: number; local: boolean }
 
 const EXPIRIES = [
   { label: '15m', seconds: 900 },
@@ -65,8 +65,11 @@ const WC_SCRIPT = { prod: 'https://advocacy.trueloyal.com/dist/tint.js', staging
 type Init = { partner_id: string; jwt_token: string; server: string; isDev: boolean }
 const wcHtml = (i: Init) =>
   `<tl-eud-dashboard access-token="${i.jwt_token}" team-partner-id="${i.partner_id}" style="width: 100%; height: 100vh; display: block;"></tl-eud-dashboard>`
-const previewDoc = (i: Init) =>
-  `<!doctype html><body><script src="${LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(i).replace(/</g, '\\u003c')}]);</script></body>`
+// Local (dev): the repo's embeds/cdn bundles, wired like iframe_staging_2.html (EUD_BUNDLE_URL/EUD_SCRIPT_URL before all.js).
+// Pages serves the repo root, so they sit next to /newgenerator/; the dev server gets them from vite.config.ts.
+const localCdn = () => new URL(import.meta.env.DEV ? '/embeds/cdn/' : '../embeds/cdn/', location.href).href
+const previewDoc = (i: Init, local = false) =>
+  `<!doctype html><body>${local ? `<script>window.EUD_BUNDLE_URL='${localCdn()}eud-wrapper.js';window.EUD_SCRIPT_URL='${localCdn()}tl-eud-dashboard.js';</script>` : ''}<script src="${local ? `${localCdn()}all.js` : LOADER}"></script><script>window._zrl=window._zrl||[];_zrl.push(['init',${JSON.stringify(i).replace(/</g, '\\u003c')}]);</script></body>`
 
 // tl-eud-dashboard can only be defined once per page, so the prod/staging script that loads first wins until reload
 const wcScriptFor = (i: Init) => WC_SCRIPT[i.server.includes('staging') ? 'staging' : 'prod']
@@ -148,6 +151,7 @@ export default function App() {
     return i >= 0 ? i : null
   })
   const [env, setEnv] = useState<Env>(saved.env ?? first.env)
+  const [local, setLocal] = useState<boolean>(saved.local ?? false) // Local (dev) = staging data + the local embeds/cdn bundles
   const [partnerId, setPartnerId] = useState<string>(saved.partnerId ?? first.partner_id)
   const [apiKey, setApiKey] = useState(() => {
     const a = selected === null ? undefined : ([...accounts, ...custom] as Entry[])[selected]
@@ -196,19 +200,19 @@ export default function App() {
   useEffect(() => {
     const sel = active && { person: active.person, env: active.env, partner_id: active.partner_id }
     try {
-      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height }))
+      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height, local }))
     } catch {
       /* storage blocked: form just won't persist */
     }
-  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height])
+  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height, local])
 
-  const apply = (i: number) => {
+  const apply = (i: number, loc = local) => {
     const a = all[i]
     setSelected(i)
     setEnv(a.env as Env)
     // keep a hand-typed key only while the store stays the same
     const key = keyOf(a) || a.api_key || typedKey(a) || (a.partner_id === partnerId ? apiKey : '')
-    const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev }
+    const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev, local: loc }
     setServer(mine.server)
     setIsDev(mine.isDev)
     setApiKey(key)
@@ -218,9 +222,10 @@ export default function App() {
     // the output must never describe a different user than the form
     if (result) key ? generate(mine) : setResult(null)
   }
-  const pickEnv = (id: Env) => {
+  const pickEnv = (id: Env, loc = false) => {
+    setLocal(loc)
     const i = all.findIndex((a) => a.env === id && a.person === active?.person)
-    apply(i >= 0 ? i : all.findIndex((a) => a.env === id))
+    apply(i >= 0 ? i : all.findIndex((a) => a.env === id), loc)
   }
   // editing a credential by hand drops the avatar selection
   const edit = (set: (v: string) => void) => (v: string) => {
@@ -270,7 +275,7 @@ export default function App() {
 
   const setRow = (i: number, patch: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
 
-  type Override = { partnerId: string; apiKey: string; server: string; userInfo: object; isDev: boolean }
+  type Override = { partnerId: string; apiKey: string; server: string; userInfo: object; isDev: boolean; local: boolean }
   const generate = async (o?: Override) => {
     const pid = o?.partnerId ?? partnerId
     const key = o?.apiKey ?? apiKey
@@ -297,6 +302,7 @@ export default function App() {
     setResult({
       jwt,
       exp,
+      local: o?.local ?? local,
       userInfo: { ...userInfo, exp },
       init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev: o?.isDev ?? isDev },
     })
@@ -334,8 +340,9 @@ export default function App() {
             <h2 className="label">User</h2>
             <div className="seg">
               {ENVS.map((e) => (
-                <button key={e.id} type="button" className={env === e.id ? 'on' : ''} onClick={() => pickEnv(e.id)}>{e.label}</button>
+                <button key={e.id} type="button" className={env === e.id && !local ? 'on' : ''} onClick={() => pickEnv(e.id)}>{e.label}</button>
               ))}
+              <button type="button" className={local ? 'on' : ''} onClick={() => pickEnv('staging', true)}>Local (dev)</button>
             </div>
           </div>
           <div className="avatars">
@@ -505,7 +512,7 @@ export default function App() {
                 Preview height (px)
                 <input type="number" min={100} step={50} className="mono" value={height} onChange={(e) => setHeight(Math.max(100, Number(e.target.value) || 720))} />
               </label>
-              {preview && ((result.init as Init).isDev ? <WcPreview key={run} init={result.init as Init} height={height} /> : <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init)} />)}
+              {preview && (!result.local && (result.init as Init).isDev ? <WcPreview key={run} init={result.init as Init} height={height} /> : <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init, result.local)} />)}
             </>
           )}
         </section>
