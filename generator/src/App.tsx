@@ -11,10 +11,11 @@ const EXPIRIES = [
   { label: '1h', seconds: 3600 },
   { label: '24h', seconds: 86400 },
 ]
-type Env = 'prod' | 'staging'
+type Env = 'prod' | 'staging' | 'local'
 const ENVS: { id: Env; label: string; server: string }[] = [
   { id: 'prod', label: 'Production', server: 'https://app.zinrelo.com' },
   { id: 'staging', label: 'Staging', server: 'https://app.staging.trueloyal.com' },
+  { id: 'local', label: 'Local (dev)', server: 'https://app.trueloyal.dev' }, // also swaps in the repo's embeds/cdn bundles
 ]
 type Entry = { person: string; env: string; store: string; partner_id: string; member_id: string; sub: string; api_key?: string; custom?: true; user?: Record<string, unknown>; server?: string; isDev?: boolean }
 // users added in the UI live only in this browser's localStorage (api_key included, never sent anywhere)
@@ -151,7 +152,7 @@ export default function App() {
     return i >= 0 ? i : null
   })
   const [env, setEnv] = useState<Env>(saved.env ?? first.env)
-  const [local, setLocal] = useState<boolean>(saved.local ?? false) // Local (dev) = staging data + the local embeds/cdn bundles
+  const local = env === 'local'
   const [partnerId, setPartnerId] = useState<string>(saved.partnerId ?? first.partner_id)
   const [apiKey, setApiKey] = useState(() => {
     const a = selected === null ? undefined : ([...accounts, ...custom] as Entry[])[selected]
@@ -169,6 +170,7 @@ export default function App() {
 
   const [errors, setErrors] = useState<string[]>([])
   const [result, setResult] = useState<Result | null>(null)
+  const [launched, setLaunched] = useState<Result | null>(null) // what the preview was started with
   const [tab, setTab] = useState<'init_data' | 'user_info' | 'JS snippet' | 'Web component'>('init_data')
   const [preview, setPreview] = useState(false)
   const [height, setHeight] = useState<number>(saved.height ?? 720) // px of the preview iframe; the widget fills it (100vh inside)
@@ -200,19 +202,19 @@ export default function App() {
   useEffect(() => {
     const sel = active && { person: active.person, env: active.env, partner_id: active.partner_id }
     try {
-      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height, local }))
+      localStorage.setItem(FORM_KEY, JSON.stringify({ env, sel, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height }))
     } catch {
       /* storage blocked: form just won't persist */
     }
-  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height, local])
+  }, [env, active, partnerId, server, isDev, guest, mode, rows, jsonText, expiry, height])
 
-  const apply = (i: number, loc = local) => {
+  const apply = (i: number) => {
     const a = all[i]
     setSelected(i)
     setEnv(a.env as Env)
     // keep a hand-typed key only while the store stays the same
     const key = keyOf(a) || a.api_key || typedKey(a) || (a.partner_id === partnerId ? apiKey : '')
-    const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev, local: loc }
+    const mine = { partnerId: a.partner_id, apiKey: key, server: a.server ?? ENVS.find((e) => e.id === a.env)!.server, userInfo: userOf(a, guest), isDev: a.isDev ?? isDev, local: a.env === 'local' }
     setServer(mine.server)
     setIsDev(mine.isDev)
     setApiKey(key)
@@ -222,10 +224,9 @@ export default function App() {
     // the output must never describe a different user than the form
     if (result) key ? generate(mine) : setResult(null)
   }
-  const pickEnv = (id: Env, loc = false) => {
-    setLocal(loc)
+  const pickEnv = (id: Env) => {
     const i = all.findIndex((a) => a.env === id && a.person === active?.person)
-    apply(i >= 0 ? i : all.findIndex((a) => a.env === id), loc)
+    apply(i >= 0 ? i : all.findIndex((a) => a.env === id))
   }
   // editing a credential by hand drops the avatar selection
   const edit = (set: (v: string) => void) => (v: string) => {
@@ -276,7 +277,8 @@ export default function App() {
   const setRow = (i: number, patch: Partial<Row>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)))
 
   type Override = { partnerId: string; apiKey: string; server: string; userInfo: object; isDev: boolean; local: boolean }
-  const generate = async (o?: Override) => {
+  // pure: validates the form and signs; callers decide what to do with errors and the result
+  const compute = async (o?: Override): Promise<{ errs: string[]; res?: Result }> => {
     const pid = o?.partnerId ?? partnerId
     const key = o?.apiKey ?? apiKey
     const srv = o?.server ?? server
@@ -291,22 +293,46 @@ export default function App() {
       else userInfo = value!
     } else userInfo = rowsToObject(rows)
     if (guest) userInfo = withoutMember(userInfo as Record<string, unknown>)
-    setErrors(errs)
-    if (errs.length) return
+    if (errs.length) return { errs }
 
     const exp = Math.floor(Date.now() / 1000) + expiry
     const jwt = await signJwt({ ...userInfo, exp }, key)
+    return {
+      errs,
+      res: {
+        jwt,
+        exp,
+        local: o?.local ?? local,
+        userInfo: { ...userInfo, exp },
+        init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev: o?.isDev ?? isDev },
+      },
+    }
+  }
+  // Generuj: shows errors, restarts the preview from a clean widget session
+  const generate = async (o?: Override) => {
+    const { errs, res } = await compute(o)
+    setErrors(errs)
+    if (!res) return
     wipeWidgetSession()
     setRun((r) => r + 1)
     setNow(Math.floor(Date.now() / 1000))
-    setResult({
-      jwt,
-      exp,
-      local: o?.local ?? local,
-      userInfo: { ...userInfo, exp },
-      init: { partner_id: pid.trim(), jwt_token: jwt, version: 'v2', server: srv, isDev: o?.isDev ?? isDev },
-    })
+    setResult(res)
+    setLaunched(res)
   }
+  // the output tabs follow the form live; the preview only restarts on Generuj
+  useEffect(() => {
+    let stale = false
+    const t = setTimeout(async () => {
+      const { res } = await compute()
+      if (stale) return
+      if (res) setNow(Math.floor(Date.now() / 1000))
+      setResult(res ?? null)
+    }, 250)
+    return () => {
+      stale = true
+      clearTimeout(t)
+    }
+  }, [env, partnerId, apiKey, server, isDev, guest, mode, rows, jsonText, expiry])
 
   const remaining = result ? result.exp - now : 0
   const valid = remaining > 0
@@ -340,9 +366,8 @@ export default function App() {
             <h2 className="label">User</h2>
             <div className="seg">
               {ENVS.map((e) => (
-                <button key={e.id} type="button" className={env === e.id && !local ? 'on' : ''} onClick={() => pickEnv(e.id)}>{e.label}</button>
+                <button key={e.id} type="button" className={env === e.id ? 'on' : ''} onClick={() => pickEnv(e.id)}>{e.label}</button>
               ))}
-              <button type="button" className={local ? 'on' : ''} onClick={() => pickEnv('staging', true)}>Local (dev)</button>
             </div>
           </div>
           <div className="avatars">
@@ -503,7 +528,7 @@ export default function App() {
               </div>
 
               <button type="button" className="primary secondary" onClick={() => {
-                wipeWidgetSession()
+                if (!preview) generate() // opening always starts from the current form
                 setPreview(!preview)
               }}>
                 {preview ? 'Close EUD preview' : 'Open EUD preview'}
@@ -512,7 +537,7 @@ export default function App() {
                 Preview height (px)
                 <input type="number" min={100} step={50} className="mono" value={height} onChange={(e) => setHeight(Math.max(100, Number(e.target.value) || 720))} />
               </label>
-              {preview && (!result.local && (result.init as Init).isDev ? <WcPreview key={run} init={result.init as Init} height={height} /> : <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(result.init as Init, result.local)} />)}
+              {preview && launched && (!launched.local && (launched.init as Init).isDev ? <WcPreview key={run} init={launched.init as Init} height={height} /> : <iframe key={run} className="preview" style={{ height }} title="EUD preview" srcDoc={previewDoc(launched.init as Init, launched.local)} />)}
             </>
           )}
         </section>

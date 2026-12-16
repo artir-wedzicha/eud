@@ -3,6 +3,7 @@
   {"person": "artur", "env": "prod", "store": "Artur Production Store", "partner_id": "bba78acbc4", "member_id": "artur.wedzicha@trueloyal.com", "sub": "6a9966c2d9848679c3f8431d"},
   {"person": "artur", "env": "staging", "store": "trueloyal", "partner_id": "08062ecd33", "member_id": "artur.wedzicha@trueloyal.com", "sub": "6ab0fc60de7afd8196bfe2d8"},
   {"person": "ola", "env": "prod", "store": "TINT& Company", "partner_id": "fe14e3a4f6", "member_id": "aleksandra.ozdoba@trueloyal.com", "sub": "69aec2ce2cc936e863d743be"},
+  {"person": "artur", "env": "local", "store": "trueloyal", "partner_id": "4eacaa6738", "member_id": "artur.wedzicha@trueloyal.com", "sub": "6ab0fc60de7afd8196bfe2d8"},
   {"person": "ola", "env": "staging", "store": "Sandbox", "partner_id": "77637bdf6f", "member_id": "aleksandra.ozdoba+170705@trueloyal.com", "sub": "6969f1076813f316f80ff5d5"},
   {"person": "kacper", "env": "prod", "store": "Kacper's Store", "partner_id": "c28d69a97f", "member_id": "kacper.skirlinski@trueloyal.com", "sub": "6a7d56b6fcf0747d97bf5337"},
   {"person": "karolina", "env": "prod", "store": "Karolina", "partner_id": "f9d416961e", "member_id": "karolina+streak_qa_t5@trueloyal.com", "sub": "69b2a728256d6e0bae463d39"}
