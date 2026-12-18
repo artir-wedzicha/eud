@@ -423,8 +423,8 @@ export default function App() {
             </label>
             <label className="field toggle-row">
               <div>
-                <div className="toggle-title">isDev</div>
-                <span>Use the development environment</span>
+                <div className="toggle-title">Webcomponent</div>
+                <span>Render the &lt;tl-eud-dashboard&gt; web component instead of all.js (sets isDev: true)</span>
               </div>
               <input type="checkbox" className="switch" checked={isDev} onChange={(e) => setIsDev(e.target.checked)} />
             </label>
